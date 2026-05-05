@@ -1,8 +1,13 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import type { SeatsAeroAvailability, SeatsAeroSearchResponse } from "@/lib/seatsaero";
-import { CABINS, PROGRAM_BY_ID, type CabinCode } from "@/lib/programs";
+import type {
+  Availability,
+  CabinKey,
+  CabinOffer,
+  NormalizedSearchResponse,
+} from "@/lib/seatsaero";
+import { CABINS, PROGRAM_BY_ID } from "@/lib/programs";
 
 type Status = "idle" | "loading" | "error" | "ok";
 
@@ -24,7 +29,7 @@ export default function SearchClient() {
   const [onlyDirect, setOnlyDirect] = useState(false);
   const [status, setStatus] = useState<Status>("idle");
   const [error, setError] = useState<string | null>(null);
-  const [data, setData] = useState<SeatsAeroSearchResponse | null>(null);
+  const [data, setData] = useState<NormalizedSearchResponse | null>(null);
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -170,13 +175,13 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-type GroupedRow = {
+type Group = {
   programId: string;
-  rows: SeatsAeroAvailability[];
+  rows: Availability[];
 };
 
-function Results({ data }: { data: SeatsAeroSearchResponse }) {
-  if (!data.data?.length) {
+function Results({ data }: { data: NormalizedSearchResponse }) {
+  if (!data.results?.length) {
     return (
       <div className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
         No award availability found for that route in that date range. Try widening the date
@@ -185,18 +190,15 @@ function Results({ data }: { data: SeatsAeroSearchResponse }) {
     );
   }
 
-  const groups: Record<string, GroupedRow> = {};
-  for (const row of data.data) {
-    if (!groups[row.Source]) groups[row.Source] = { programId: row.Source, rows: [] };
-    groups[row.Source].rows.push(row);
+  const groups: Record<string, Group> = {};
+  for (const row of data.results) {
+    if (!groups[row.source]) groups[row.source] = { programId: row.source, rows: [] };
+    groups[row.source].rows.push(row);
   }
 
   const ordered = Object.values(groups).sort((a, b) => {
-    const aMin = minMileage(a.rows);
-    const bMin = minMileage(b.rows);
-    if (aMin === null && bMin === null) return 0;
-    if (aMin === null) return 1;
-    if (bMin === null) return -1;
+    const aMin = minMileage(a.rows) ?? Infinity;
+    const bMin = minMileage(b.rows) ?? Infinity;
     return aMin - bMin;
   });
 
@@ -205,6 +207,7 @@ function Results({ data }: { data: SeatsAeroSearchResponse }) {
       <p className="text-xs text-slate-500">
         {data.count.toLocaleString()} availability record{data.count === 1 ? "" : "s"} across{" "}
         {ordered.length} program{ordered.length === 1 ? "" : "s"}.
+        {data.hasMore && " (More results exist; narrow the date range to see them.)"}
       </p>
       {ordered.map((g) => (
         <ProgramCard key={g.programId} group={g} />
@@ -213,23 +216,22 @@ function Results({ data }: { data: SeatsAeroSearchResponse }) {
   );
 }
 
-function minMileage(rows: SeatsAeroAvailability[]): number | null {
+function minMileage(rows: Availability[]): number | null {
   let min: number | null = null;
   for (const r of rows) {
-    for (const c of CABINS) {
-      const cost = r[`${c.code}MileageCost` as `YMileageCost`];
-      const avail = r[`${c.code}Available` as `YAvailable`];
-      if (avail && typeof cost === "number" && cost > 0) {
-        if (min === null || cost < min) min = cost;
+    for (const code of ["Y", "W", "J", "F"] as CabinKey[]) {
+      const c = r.cabins[code];
+      if (c.available && c.mileageCost > 0) {
+        if (min === null || c.mileageCost < min) min = c.mileageCost;
       }
     }
   }
   return min;
 }
 
-function ProgramCard({ group }: { group: GroupedRow }) {
+function ProgramCard({ group }: { group: Group }) {
   const program = PROGRAM_BY_ID[group.programId];
-  const sortedRows = [...group.rows].sort((a, b) => a.Date.localeCompare(b.Date));
+  const sortedRows = [...group.rows].sort((a, b) => a.date.localeCompare(b.date));
 
   return (
     <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -260,17 +262,15 @@ function ProgramCard({ group }: { group: GroupedRow }) {
                   {c.label}
                 </th>
               ))}
-              <th className="px-4 py-2">Direct?</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
             {sortedRows.map((row) => (
-              <tr key={row.ID}>
-                <td className="whitespace-nowrap px-4 py-2 font-mono text-xs">{row.Date}</td>
+              <tr key={row.id}>
+                <td className="whitespace-nowrap px-4 py-2 font-mono text-xs">{row.date}</td>
                 {CABINS.map((c) => (
-                  <CabinCell key={c.code} row={row} cabin={c.code} />
+                  <CabinCell key={c.code} offer={row.cabins[c.code as CabinKey]} />
                 ))}
-                <td className="px-4 py-2 text-xs">{anyDirect(row) ? "Yes" : "Connecting"}</td>
               </tr>
             ))}
           </tbody>
@@ -280,27 +280,49 @@ function ProgramCard({ group }: { group: GroupedRow }) {
   );
 }
 
-function CabinCell({ row, cabin }: { row: SeatsAeroAvailability; cabin: CabinCode }) {
-  const available = row[`${cabin}Available` as `YAvailable`];
-  const cost = row[`${cabin}MileageCost` as `YMileageCost`];
-  const seats = row[`${cabin}RemainingSeats` as `YRemainingSeats`];
-  const airlines = row[`${cabin}Airlines` as `YAirlines`];
-
-  if (!available || !cost) {
+function CabinCell({ offer }: { offer: CabinOffer }) {
+  if (!offer.available || !offer.mileageCost) {
     return <td className="px-4 py-2 text-xs text-slate-400">—</td>;
   }
 
+  const taxes = offer.taxesCents
+    ? `+ ${formatTaxes(offer.taxesCents, offer.taxesCurrency)}`
+    : "";
+
+  const showDirect =
+    offer.hasDirect &&
+    offer.directMileageCost > 0 &&
+    offer.directMileageCost !== offer.mileageCost;
+
   return (
-    <td className="px-4 py-2">
-      <div className="text-sm font-semibold">{cost.toLocaleString()} mi</div>
-      <div className="text-[11px] text-slate-500">
-        {seats > 0 ? `${seats}+ seat${seats === 1 ? "" : "s"}` : "available"}
-        {airlines ? ` · ${airlines}` : ""}
+    <td className="px-4 py-2 align-top">
+      <div className="text-sm font-semibold">
+        {offer.mileageCost.toLocaleString()} mi {taxes && <span className="text-xs font-normal text-slate-500">{taxes}</span>}
       </div>
+      <div className="text-[11px] text-slate-500">
+        {offer.airlines || "—"}
+        {offer.hasDirect ? " · direct avail." : " · connecting"}
+        {offer.remainingSeats > 0 && ` · ${offer.remainingSeats}+ seats`}
+      </div>
+      {showDirect && (
+        <div className="mt-0.5 text-[11px] text-slate-500">
+          direct: {offer.directMileageCost.toLocaleString()} mi
+          {offer.directAirlines && ` · ${offer.directAirlines}`}
+        </div>
+      )}
     </td>
   );
 }
 
-function anyDirect(row: SeatsAeroAvailability) {
-  return row.YDirects + row.WDirects + row.JDirects + row.FDirects > 0;
+function formatTaxes(cents: number, currency: string) {
+  const dollars = cents / 100;
+  try {
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency,
+      maximumFractionDigits: 0,
+    }).format(dollars);
+  } catch {
+    return `${dollars.toFixed(0)} ${currency}`;
+  }
 }

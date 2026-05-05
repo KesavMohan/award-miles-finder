@@ -1,39 +1,89 @@
 const BASE_URL = "https://seats.aero/partnerapi";
 
-export type SeatsAeroAvailability = {
+export type RawAvailability = {
   ID: string;
-  Route: string;
-  OriginAirport: string;
-  DestinationAirport: string;
   Date: string;
   Source: string;
+
   YAvailable: boolean;
-  YMileageCost: number | null;
-  YRemainingSeats: number;
-  YAirlines: string;
-  YDirects: number;
+  YMileageCostRaw: number;
+  YDirectMileageCostRaw: number;
+  YRemainingSeatsRaw: number;
+  YDirectRemainingSeatsRaw: number;
+  YAirlinesRaw: string;
+  YDirectAirlinesRaw: string;
+  YDirectRaw: boolean;
+  YTotalTaxesRaw: number;
+
   WAvailable: boolean;
-  WMileageCost: number | null;
-  WRemainingSeats: number;
-  WAirlines: string;
-  WDirects: number;
+  WMileageCostRaw: number;
+  WDirectMileageCostRaw: number;
+  WRemainingSeatsRaw: number;
+  WDirectRemainingSeatsRaw: number;
+  WAirlinesRaw: string;
+  WDirectAirlinesRaw: string;
+  WDirectRaw: boolean;
+  WTotalTaxesRaw: number;
+
   JAvailable: boolean;
-  JMileageCost: number | null;
-  JRemainingSeats: number;
-  JAirlines: string;
-  JDirects: number;
+  JMileageCostRaw: number;
+  JDirectMileageCostRaw: number;
+  JRemainingSeatsRaw: number;
+  JDirectRemainingSeatsRaw: number;
+  JAirlinesRaw: string;
+  JDirectAirlinesRaw: string;
+  JDirectRaw: boolean;
+  JTotalTaxesRaw: number;
+
   FAvailable: boolean;
-  FMileageCost: number | null;
-  FRemainingSeats: number;
-  FAirlines: string;
-  FDirects: number;
+  FMileageCostRaw: number;
+  FDirectMileageCostRaw: number;
+  FRemainingSeatsRaw: number;
+  FDirectRemainingSeatsRaw: number;
+  FAirlinesRaw: string;
+  FDirectAirlinesRaw: string;
+  FDirectRaw: boolean;
+  FTotalTaxesRaw: number;
+
+  TaxesCurrency: string;
+  Route: { OriginAirport: string; DestinationAirport: string; Distance: number };
+};
+
+export type CabinKey = "Y" | "W" | "J" | "F";
+
+export type CabinOffer = {
+  available: boolean;
+  mileageCost: number;
+  directMileageCost: number;
+  hasDirect: boolean;
+  remainingSeats: number;
+  directRemainingSeats: number;
+  airlines: string;
+  directAirlines: string;
+  taxesCents: number;
+  taxesCurrency: string;
+};
+
+export type Availability = {
+  id: string;
+  date: string;
+  source: string;
+  origin: string;
+  destination: string;
+  cabins: Record<CabinKey, CabinOffer>;
 };
 
 export type SeatsAeroSearchResponse = {
-  data: SeatsAeroAvailability[];
+  data: RawAvailability[];
   count: number;
   hasMore: boolean;
   cursor?: string;
+};
+
+export type NormalizedSearchResponse = {
+  count: number;
+  hasMore: boolean;
+  results: Availability[];
 };
 
 export type SearchParams = {
@@ -57,7 +107,7 @@ export class SeatsAeroError extends Error {
 export async function searchAwards(
   params: SearchParams,
   apiKey: string,
-): Promise<SeatsAeroSearchResponse> {
+): Promise<NormalizedSearchResponse> {
   const url = new URL(`${BASE_URL}/search`);
   url.searchParams.set("origin_airport", params.origin.toUpperCase());
   url.searchParams.set("destination_airport", params.destination.toUpperCase());
@@ -67,17 +117,40 @@ export async function searchAwards(
   if (params.onlyDirect) url.searchParams.set("only_direct", "true");
 
   const res = await fetch(url, {
-    headers: {
-      "Partner-Authorization": apiKey,
-      Accept: "application/json",
-    },
+    headers: { "Partner-Authorization": apiKey, Accept: "application/json" },
     cache: "no-store",
   });
 
-  if (!res.ok) {
-    const body = await res.text();
-    throw new SeatsAeroError(res.status, body);
-  }
+  if (!res.ok) throw new SeatsAeroError(res.status, await res.text());
 
-  return (await res.json()) as SeatsAeroSearchResponse;
+  const raw = (await res.json()) as SeatsAeroSearchResponse;
+  return {
+    count: raw.count,
+    hasMore: raw.hasMore,
+    results: raw.data.map(normalize),
+  };
+}
+
+function normalize(r: RawAvailability): Availability {
+  const make = (k: CabinKey): CabinOffer => ({
+    available: r[`${k}Available`],
+    mileageCost: r[`${k}MileageCostRaw`] || 0,
+    directMileageCost: r[`${k}DirectMileageCostRaw`] || 0,
+    hasDirect: r[`${k}DirectRaw`],
+    remainingSeats: r[`${k}RemainingSeatsRaw`] || 0,
+    directRemainingSeats: r[`${k}DirectRemainingSeatsRaw`] || 0,
+    airlines: r[`${k}AirlinesRaw`] || "",
+    directAirlines: r[`${k}DirectAirlinesRaw`] || "",
+    taxesCents: r[`${k}TotalTaxesRaw`] || 0,
+    taxesCurrency: r.TaxesCurrency || "USD",
+  });
+
+  return {
+    id: r.ID,
+    date: r.Date,
+    source: r.Source,
+    origin: r.Route?.OriginAirport ?? "",
+    destination: r.Route?.DestinationAirport ?? "",
+    cabins: { Y: make("Y"), W: make("W"), J: make("J"), F: make("F") },
+  };
 }
