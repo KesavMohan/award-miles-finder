@@ -26,6 +26,10 @@ Open http://localhost:3000.
 
 The `/api/search` route reads the key from the server environment and forwards requests to `https://seats.aero/partnerapi/search` with the `Partner-Authorization` header.
 
+### Optional: site password
+
+Set `SITE_PASSWORD` in `.env.local` (or your hosting provider's env vars) to gate the entire site behind HTTP Basic auth. Username can be anything; the password is shared. Leave blank to disable the gate. Implemented in [`middleware.ts`](./middleware.ts).
+
 ## Coverage
 
 **Included** (data from seats.aero):
